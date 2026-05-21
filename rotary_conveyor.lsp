@@ -179,11 +179,23 @@
   (entmakex data)
 )
 
-(defun rc:ensure-linetype (name / found)
+(defun rc:first-found-file (names / found)
+  (while (and names (null found))
+    (setq found (findfile (car names))
+          names (cdr names)
+    )
+  )
+  found
+)
+
+(defun rc:ensure-linetype (name / found linfile)
   (setq found (tblsearch "LTYPE" name))
   (if (null found)
     (progn
-      (command "_.-LINETYPE" "_Load" name "acad.lin" "")
+      (setq linfile (rc:first-found-file (list "acad.lin" "acadlt.lin" "acadiso.lin" "acadltiso.lin")))
+      (if linfile
+        (command "_.-LINETYPE" "_Load" name linfile "")
+      )
       (setq found (tblsearch "LTYPE" name))
     )
   )
@@ -221,6 +233,30 @@
   (entmakex data)
 )
 
+(defun rc:make-center2-polyline (vertices closed / data ltype)
+  (setq ltype (rc:ensure-linetype "CENTER2"))
+  (setq data
+    (append
+      (list
+        '(0 . "LWPOLYLINE")
+        '(100 . "AcDbEntity")
+        '(62 . 1)
+      )
+      (if ltype
+        (list '(6 . "CENTER2"))
+        nil
+      )
+      (list
+        '(100 . "AcDbPolyline")
+        (cons 90 (length vertices))
+        (cons 70 (if closed 1 0))
+      )
+      (apply 'append vertices)
+    )
+  )
+  (entmakex data)
+)
+
 (defun rc:point-segment-dist2 (pt a b / ab ap len2 tval foot)
   (setq ab (rc:v- b a)
         ap (rc:v- pt a)
@@ -236,6 +272,78 @@
       )
       (setq foot (rc:v+ a (rc:v* ab tval)))
       (rc:dist2 pt foot)
+    )
+  )
+)
+
+(defun rc:add-point-if-new (pts pt)
+  (if (or (null pts) (not (rc:same-point-p (last pts) pt)))
+    (append pts (list pt))
+    pts
+  )
+)
+
+(defun rc:path-between-distances (pts start-dist end-dist / result acc a b seglen seg-start seg-end from to dir p1 p2)
+  (setq result nil
+        acc 0.0
+  )
+  (if (and (>= start-dist 0.0) (> end-dist start-dist))
+    (progn
+      (while (cdr pts)
+        (setq a (car pts)
+              b (cadr pts)
+              seglen (rc:vlen (rc:v- b a))
+              seg-start acc
+              seg-end (+ acc seglen)
+        )
+        (if (and (> seglen 1e-9) (> seg-end start-dist) (< seg-start end-dist))
+          (progn
+            (setq from (max start-dist seg-start)
+                  to (min end-dist seg-end)
+                  dir (rc:unit (rc:v- b a))
+                  p1 (rc:v+ a (rc:v* dir (- from seg-start)))
+                  p2 (rc:v+ a (rc:v* dir (- to seg-start)))
+                  result (rc:add-point-if-new result p1)
+                  result (rc:add-point-if-new result p2)
+            )
+          )
+        )
+        (setq acc seg-end
+              pts (cdr pts)
+        )
+      )
+    )
+  )
+  result
+)
+
+(defun rc:slot-side-vertices (pts bulge-last / result pt remaining)
+  (setq result nil
+        remaining pts
+  )
+  (while remaining
+    (setq pt (car remaining))
+    (if (and bulge-last (null (cdr remaining)))
+      (setq result (append result (list (list (cons 10 (rc:pt2 pt)) '(42 . -1.0)))))
+      (setq result (append result (list (list (cons 10 (rc:pt2 pt))))))
+    )
+    (setq remaining (cdr remaining))
+  )
+  result
+)
+
+(defun rc:make-slot-along-path (path radius / left right vertices)
+  (if (>= (length path) 2)
+    (progn
+      (setq left (rc:offset-side path 1.0 radius)
+            right (rc:offset-side path -1.0 radius)
+            vertices
+              (append
+                (rc:slot-side-vertices left T)
+                (rc:slot-side-vertices (reverse right) T)
+              )
+      )
+      (rc:make-center2-polyline vertices T)
     )
   )
 )
@@ -337,14 +445,16 @@
   )
 )
 
-(defun rc:make-cross-centerlines (center width / total start-data end-data)
+(defun rc:make-cross-centerlines (center width / total start-data end-data slot-path)
   (setq total (rc:polyline-length center)
         start-data (rc:point-at-distance center 388.0)
         end-data (rc:point-at-distance center (- total 311.0))
+        slot-path (rc:path-between-distances center 388.0 (- total 311.0))
   )
   (list
     (rc:make-perpendicular-centerline start-data width)
     (rc:make-perpendicular-centerline end-data width)
+    (rc:make-slot-along-path slot-path 135.0)
   )
 )
 
@@ -452,8 +562,8 @@
                 outside (rc:outside-side pts inside)
                 made (rc:make-wide-outline pts width outside)
           )
-          (if (and (nth 0 made) (nth 1 made) (nth 2 made) (nth 3 made))
-            (princ (strcat "\nCreated closed " (rtos width 2 0) "-wide outside outline and red CENTER2 centerlines."))
+          (if (and (nth 0 made) (nth 1 made) (nth 2 made) (nth 3 made) (nth 4 made))
+            (princ (strcat "\nCreated closed " (rtos width 2 0) "-wide outside outline, red CENTER2 centerlines, and R135 slot."))
             (princ "\nFailed to create outline.")
           )
         )
