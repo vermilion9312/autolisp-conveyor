@@ -4,6 +4,7 @@
 ;;; The command creates a closed outline 476 or 500 wide toward the outside.
 
 (setq rc:*default-width* 500.0)
+(setq rc:*slot-corner-radius* 111.4)
 (setq rc:*preview-segments* nil)
 (setq rc:*default-osmode* 679)
 (setq rc:*osnap-mode* "_end,mid,cen,int,per,nea")
@@ -202,7 +203,29 @@
   found
 )
 
-(defun rc:make-centerline (pts / data ltype)
+(defun rc:add-xdata (ent app values / data xdata)
+  (if ent
+    (progn
+      (regapp app)
+      (setq xdata (list -3 (append (list app) values))
+            data (append (entget ent) (list xdata))
+      )
+      (entmod data)
+      (entupd ent)
+    )
+  )
+  ent
+)
+
+(defun rc:add-centerline-xdata (ent)
+  (rc:add-xdata ent "CONVEYOR" (list (cons 1000 "CENTERLINE")))
+)
+
+(defun rc:add-chain-xdata (ent)
+  (rc:add-xdata ent "CONVEYOR" (list (cons 1000 "CHAIN")))
+)
+
+(defun rc:make-centerline (pts / data ltype ent)
   (setq ltype (rc:ensure-linetype "CENTER2"))
   (setq data
     (append
@@ -230,10 +253,11 @@
       )
     )
   )
-  (entmakex data)
+  (setq ent (entmakex data))
+  ent
 )
 
-(defun rc:make-center2-polyline (vertices closed / data ltype)
+(defun rc:make-center2-polyline (vertices closed / data ltype ent)
   (setq ltype (rc:ensure-linetype "CENTER2"))
   (setq data
     (append
@@ -254,7 +278,8 @@
       (apply 'append vertices)
     )
   )
-  (entmakex data)
+  (setq ent (entmakex data))
+  ent
 )
 
 (defun rc:point-segment-dist2 (pt a b / ab ap len2 tval foot)
@@ -332,6 +357,82 @@
   result
 )
 
+(defun rc:bulge-tan (angle)
+  (/ (sin angle) (cos angle))
+)
+
+(defun rc:fillet-bulge (din dout / turn theta sign)
+  (setq turn (rc:cross din dout)
+        theta (abs (atan turn (rc:dot din dout)))
+        sign (if (< turn 0.0) -1.0 1.0)
+  )
+  (* sign (rc:bulge-tan (/ theta 4.0)))
+)
+
+(defun rc:slot-fillet-vertex (prev cur next radius / din dout len1 len2 turn theta tanlen t1 t2 bulge)
+  (setq din (rc:unit (rc:v- cur prev))
+        dout (rc:unit (rc:v- next cur))
+  )
+  (if (and din dout)
+    (progn
+      (setq len1 (rc:vlen (rc:v- cur prev))
+            len2 (rc:vlen (rc:v- next cur))
+            turn (rc:cross din dout)
+            theta (abs (atan turn (rc:dot din dout)))
+      )
+      (if (and (> theta 1e-6) (< theta (- pi 1e-6)))
+        (progn
+          (setq tanlen (* radius (/ (sin (/ theta 2.0)) (cos (/ theta 2.0)))))
+          (if (and (< tanlen len1) (< tanlen len2))
+            (progn
+              (setq t1 (rc:v- cur (rc:v* din tanlen))
+                    t2 (rc:v+ cur (rc:v* dout tanlen))
+                    bulge (rc:fillet-bulge din dout)
+              )
+              (list t1 t2 bulge)
+            )
+          )
+        )
+      )
+    )
+  )
+)
+
+(defun rc:filleted-slot-side-vertices (pts radius bulge-last / result prev cur next fillet remaining)
+  (setq result nil)
+  (if pts
+    (progn
+      (setq result (list (list (cons 10 (rc:pt2 (car pts)))))
+            remaining pts
+      )
+      (while (cddr remaining)
+        (setq prev (car remaining)
+              cur (cadr remaining)
+              next (caddr remaining)
+              fillet (rc:slot-fillet-vertex prev cur next radius)
+        )
+        (if fillet
+          (setq result
+            (append result
+              (list
+                (list (cons 10 (rc:pt2 (car fillet))) (cons 42 (caddr fillet)))
+                (list (cons 10 (rc:pt2 (cadr fillet))))
+              )
+            )
+          )
+          (setq result (append result (list (list (cons 10 (rc:pt2 cur))))))
+        )
+        (setq remaining (cdr remaining))
+      )
+      (if bulge-last
+        (setq result (append result (list (list (cons 10 (rc:pt2 (last pts))) '(42 . -1.0)))))
+        (setq result (append result (list (list (cons 10 (rc:pt2 (last pts)))))))
+      )
+    )
+  )
+  result
+)
+
 (defun rc:make-slot-along-path (path radius / left right vertices)
   (if (>= (length path) 2)
     (progn
@@ -339,11 +440,11 @@
             right (rc:offset-side path -1.0 radius)
             vertices
               (append
-                (rc:slot-side-vertices left T)
-                (rc:slot-side-vertices (reverse right) T)
+                (rc:filleted-slot-side-vertices left rc:*slot-corner-radius* T)
+                (rc:filleted-slot-side-vertices (reverse right) rc:*slot-corner-radius* T)
               )
       )
-      (rc:make-center2-polyline vertices T)
+      (rc:add-chain-xdata (rc:make-center2-polyline vertices T))
     )
   )
 )
@@ -458,13 +559,14 @@
   )
 )
 
-(defun rc:make-wide-outline (pts width outside-side / outside outline center cross)
+(defun rc:make-wide-outline (pts width outside-side / outside outline center center-ent cross)
   (setq outside (rc:offset-side pts outside-side width)
         outline (append pts (reverse outside))
         center (rc:midpoints-between pts outside)
+        center-ent (rc:add-centerline-xdata (rc:make-centerline center))
         cross (rc:make-cross-centerlines center width)
   )
-  (append (list (rc:make-lwpolyline outline T) (rc:make-centerline center)) cross)
+  (append (list (rc:make-lwpolyline outline T) center-ent) cross)
 )
 
 (defun rc:select-width (/ choice width)
