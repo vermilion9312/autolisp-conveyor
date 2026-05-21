@@ -282,12 +282,79 @@
   result
 )
 
-(defun rc:make-wide-outline (pts width outside-side / outside outline center)
+(defun rc:polyline-length (pts / total a b)
+  (setq total 0.0)
+  (while (cdr pts)
+    (setq a (car pts)
+          b (cadr pts)
+          total (+ total (rc:vlen (rc:v- b a)))
+          pts (cdr pts)
+    )
+  )
+  total
+)
+
+(defun rc:point-at-distance (pts dist / remain a b seglen dir point)
+  (if (< dist 0.0)
+    nil
+    (progn
+      (setq remain dist
+            point nil
+      )
+      (while (and (cdr pts) (null point))
+        (setq a (car pts)
+              b (cadr pts)
+              seglen (rc:vlen (rc:v- b a))
+        )
+        (if (and (> seglen 1e-9) (<= remain seglen))
+          (progn
+            (setq dir (rc:unit (rc:v- b a))
+                  point (list (rc:v+ a (rc:v* dir remain)) dir)
+            )
+          )
+          (setq remain (- remain seglen)
+                pts (cdr pts)
+          )
+        )
+      )
+      point
+    )
+  )
+)
+
+(defun rc:make-perpendicular-centerline (center-data width / item pt dir normal half p1 p2)
+  (if center-data
+    (progn
+      (setq pt (car center-data)
+            dir (cadr center-data)
+            normal (list (- (cadr dir)) (car dir))
+            half (/ width 2.0)
+            p1 (rc:v+ pt (rc:v* normal half))
+            p2 (rc:v- pt (rc:v* normal half))
+      )
+      (rc:make-centerline (list p1 p2))
+    )
+  )
+)
+
+(defun rc:make-cross-centerlines (center width / total start-data end-data)
+  (setq total (rc:polyline-length center)
+        start-data (rc:point-at-distance center 388.0)
+        end-data (rc:point-at-distance center (- total 311.0))
+  )
+  (list
+    (rc:make-perpendicular-centerline start-data width)
+    (rc:make-perpendicular-centerline end-data width)
+  )
+)
+
+(defun rc:make-wide-outline (pts width outside-side / outside outline center cross)
   (setq outside (rc:offset-side pts outside-side width)
         outline (append pts (reverse outside))
         center (rc:midpoints-between pts outside)
+        cross (rc:make-cross-centerlines center width)
   )
-  (list (rc:make-lwpolyline outline T) (rc:make-centerline center))
+  (append (list (rc:make-lwpolyline outline T) (rc:make-centerline center)) cross)
 )
 
 (defun rc:select-width (/ choice width)
@@ -385,8 +452,8 @@
                 outside (rc:outside-side pts inside)
                 made (rc:make-wide-outline pts width outside)
           )
-          (if (and (car made) (cadr made))
-            (princ (strcat "\nCreated closed " (rtos width 2 0) "-wide outside outline and centerline."))
+          (if (and (nth 0 made) (nth 1 made) (nth 2 made) (nth 3 made))
+            (princ (strcat "\nCreated closed " (rtos width 2 0) "-wide outside outline and red CENTER2 centerlines."))
             (princ "\nFailed to create outline.")
           )
         )
